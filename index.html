@@ -162,7 +162,10 @@ input[type=file]::file-selector-button{font:inherit;font-weight:700;border:0;bor
 .m.me:not(.first){border-top-right-radius:8px}.m.me:not(.last){border-bottom-right-radius:8px}
 .m.first{margin-top:10px}
 .m time{display:block;font-size:11px;opacity:.7;margin-top:3px;text-align:right}
-.m img{display:block;max-width:220px;border-radius:12px}
+.m img{display:block;max-width:min(240px,100%);max-height:320px;border-radius:14px}
+.pic-btn{display:block;border:0;background:none;padding:0}
+.attach{width:48px;height:48px;flex:none;border:0;border-radius:50%;background:var(--surface2);color:var(--flame);display:grid;place-items:center;padding:0}.attach .ico{width:22px;height:22px}
+img.full{display:block;max-width:100%;max-height:60vh;margin:12px auto 0;border-radius:16px}
 .pgl{display:block;font-size:11px;font-weight:700;opacity:.75;margin-bottom:3px}
 .dsep{align-self:center;margin:14px 0 4px;font-size:12px;font-weight:700;color:var(--muted)}
 .compose{display:flex;gap:10px;align-items:center;padding:12px;border-top:1px solid var(--line)}
@@ -333,6 +336,7 @@ img[data-mkey]:not(.mok){min-height:120px;background:var(--surface2)}.mfail{opac
 </div>
 <div id="toasts" aria-live="polite"></div>
 <div id="modal" role="dialog" aria-modal="true"></div>
+<input type="file" id="chatPhoto" accept="image/*" hidden>
 
 <script>
 (function(){
@@ -629,11 +633,11 @@ function iHome(){
 /* ---------- 4. Private messaging ---------- */
 function lastMsg(id){var c=S.chats[id]||[];return c.length?c[c.length-1]:null}
 function vTalk(){
-  var list=S.friends.map(function(f){
+  var list=S.friends.filter(function(f){return !f.hidden}).map(function(f){
     var m=lastMsg(f.id),un=S.unread[f.id]||0;
     return '<button class="who" data-act="chat" data-id="'+f.id+'"'+(chatWith===f.id?' aria-current="true"':'')+'>'+av(f)+'<span class="t"><b>'+esc(f.name)+'</b><small>'+(m?(m.f==='me'?'You: ':'')+esc(m.photo?'Sent a photo':(m.kind==='letter'?'Sent a letter':(isTape(m.t)?'Sent a mixtape':m.t))):'Say hello')+'</small></span>'+(un&&!quietOn()?'<span class="dot" style="min-width:18px;height:18px;border-radius:9px;background:var(--ember);color:#1a0d05;font-size:11px;font-weight:700;display:grid;place-items:center">'+un+'</span>':'')+'</button>';
   }).join('');
-  if(!list)list='<div class="empty">No connections yet. Share your QR code from the Me tab.</div>';
+  if(!list)list='<div class="empty">'+(S.friends.length?'No chats here. Tap a friend on Home to start one.':'No connections yet. Invite someone from the Me tab.')+'</div>';
   return '<div class="head"><div><h1>Chat</h1><p>Private conversations with the people you connected with. Nothing here is public.</p></div></div>'+
    '<div class="chat'+(chatWith?' open':'')+'" id="chat"><div class="card list">'+list+'</div><div class="card thread" id="thread">'+threadHtml()+'</div></div>';
 }
@@ -651,7 +655,7 @@ function msgsHtml(ms){
     var nx=ms[i+1];
     var first=!prev||prev.f!==m.f||(m.at-prev.at>GAP);
     var last=!nx||nx.f!==m.f||(nx.at-m.at>GAP)||new Date(nx.at).toDateString()!==day;
-    var body=(m.kind==='pigeon'?'<span class="pgl">Pigeon note</span>':'')+(m.photo?'<img src="'+m.photo+'" alt="Shared photo">':'')+(m.kind==='letter'?'<button class="btn ghost small" data-act="read-letter" data-id="'+m.id+'">'+ico('mail')+' Open letter</button>':(isTape(m.t)?tapeCard(parseTape(m.t)):(m.t?esc(m.t):'')));
+    var body=(m.kind==='pigeon'?'<span class="pgl">Pigeon note</span>':'')+(m.photo?'<button class="pic-btn" data-act="view-photo" aria-label="Open photo"><img src="'+m.photo+'" alt="Shared photo"></button>':'')+(m.kind==='letter'?'<button class="btn ghost small" data-act="read-letter" data-id="'+m.id+'">'+ico('mail')+' Open letter</button>':(isTape(m.t)?tapeCard(parseTape(m.t)):(m.t?esc(m.t):'')));
     out+='<div class="m'+(m.f==='me'?' me':'')+(first?' first':'')+(last?' last':'')+'">'+body+(last?'<time>'+fmtTime(m.at)+'</time>':'')+'</div>';
     prev=m;
   });
@@ -660,10 +664,10 @@ function msgsHtml(ms){
 function threadHtml(){
   if(!chatWith)return '<div class="empty" style="margin:auto;border:0">Pick a friend to start talking.</div>';
   var f=friend(chatWith),ms=S.chats[chatWith]||[];
-  return '<header><button class="btn ghost small back" data-act="back">←</button>'+av(f,40)+'<div style="flex:1;min-width:0"><b>'+esc(f.name)+'</b><div class="muted" style="font-size:12px">'+(quietOn()?'You are on quiet hours. No need to answer.':(f.username?'@'+esc(f.username):'Private chat'))+'</div></div>'+(LIVE?'<button class="dotbtn" data-act="chat-menu" aria-label="Block or report">'+ico('dots')+'</button>':'')+'</header>'+
+  return '<header><button class="btn ghost small back" data-act="back">←</button>'+av(f,40)+'<div style="flex:1;min-width:0"><b>'+esc(f.name)+'</b><div class="muted" style="font-size:12px">'+(quietOn()?'You are on quiet hours. No need to answer.':(f.username?'@'+esc(f.username):'Private chat'))+'</div></div>'+'<button class="dotbtn" data-act="chat-menu" aria-label="Chat options">'+ico('dots')+'</button>'+'</header>'+
    '<div class="msgs" id="msgs">'+(ms.length?msgsHtml(ms):'<div class="empty">No messages yet.</div>')+'</div>'+
    '<div class="nolikes">Private. No likes, no counters.</div>'+
-   '<form class="compose" id="sendForm"><input type="text" id="msgIn" placeholder="Write to '+esc(f.name)+'" autocomplete="off" aria-label="Message"><button class="send" type="submit" aria-label="Send">'+ico('send')+'</button></form>';
+   '<form class="compose" id="sendForm"><button class="attach" type="button" data-act="attach" aria-label="Send a photo">'+ico('cam')+'</button><input type="text" id="msgIn" placeholder="Write to '+esc(f.name)+'" autocomplete="off" aria-label="Message"><button class="send" type="submit" aria-label="Send">'+ico('send')+'</button></form>';
 }
 var replies=['That made my day.','Ha, tell me more tomorrow?','I was just thinking about that.','Saving this one.','Let us plan something soon.','Miss you. Talk properly this weekend?'];
 function iTalk(){
@@ -680,7 +684,7 @@ function iTalk(){
   scrollMsgs();
 }
 function scrollMsgs(){var m=$('#msgs');if(m)m.scrollTop=m.scrollHeight}
-function sendMsg(id,m){(S.chats[id]=S.chats[id]||[]).push(m);save()}
+function sendMsg(id,m){var fr=S.friends.filter(function(f){return f.id===id})[0];if(fr)fr.hidden=false;(S.chats[id]=S.chats[id]||[]).push(m);save()}
 function scheduleReply(id){
   if(LIVE)return;
   setTimeout(function(){
@@ -691,7 +695,7 @@ function scheduleReply(id){
     else{S.unread[id]=(S.unread[id]||0)+1;save();renderNav();toast(friend(id).name+' replied.');if(cur==='home'||cur==='talk')render()}
   },1800+Math.random()*2200);
 }
-function refreshThread(){var t=$('#thread');if(!t)return;t.innerHTML=threadHtml();var c=$('#chat');if(c)c.classList.toggle('open',!!chatWith);iTalk();var lst=$('#chat .list');if(lst){lst.innerHTML=S.friends.map(function(f){var m=lastMsg(f.id);return '<button class="who" data-act="chat" data-id="'+f.id+'"'+(chatWith===f.id?' aria-current="true"':'')+'>'+av(f)+'<span class="t"><b>'+esc(f.name)+'</b><small>'+(m?(m.f==='me'?'You: ':'')+esc(m.photo?'Sent a photo':(m.kind==='letter'?'Sent a letter':(isTape(m.t)?'Sent a mixtape':m.t))):'Say hello')+'</small></span></button>'}).join('')}}
+function refreshThread(){var t=$('#thread');if(!t)return;t.innerHTML=threadHtml();var c=$('#chat');if(c)c.classList.toggle('open',!!chatWith);iTalk();var lst=$('#chat .list');if(lst){lst.innerHTML=S.friends.filter(function(f){return !f.hidden}).map(function(f){var m=lastMsg(f.id);return '<button class="who" data-act="chat" data-id="'+f.id+'"'+(chatWith===f.id?' aria-current="true"':'')+'>'+av(f)+'<span class="t"><b>'+esc(f.name)+'</b><small>'+(m?(m.f==='me'?'You: ':'')+esc(m.photo?'Sent a photo':(m.kind==='letter'?'Sent a letter':(isTape(m.t)?'Sent a mixtape':m.t))):'Say hello')+'</small></span></button>'}).join('')}}
 
 /* ---------- Keepsakes: photos, pigeons, letters, capsules ---------- */
 function vKeep(){
@@ -1239,6 +1243,28 @@ document.addEventListener('mouseleave',function(e){
   if(e.clientY<=0&&!fbSession&&!quietOn()&&(S.fbShown||0)<3&&!$('#modal').classList.contains('on')&&Math.random()<.35){fbSession=true;askFeedback(true)}
 });
 
+/* ---------- photos in chat: shrunk on the phone before sending ---------- */
+var photoTarget=null;
+function chatImage(file,cb){
+  var url=URL.createObjectURL(file),im=new Image();
+  im.onload=function(){
+    var side=1280,q=.75,out='';
+    do{
+      var sc=Math.min(1,side/Math.max(im.width,im.height)),c=document.createElement('canvas');
+      c.width=Math.max(1,Math.round(im.width*sc));c.height=Math.max(1,Math.round(im.height*sc));
+      var g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(im,0,0,c.width,c.height);
+      out=c.toDataURL('image/jpeg',q);side=Math.round(side*.8);q=Math.max(.5,q-.08);
+    }while(out.length>300000&&side>200);
+    URL.revokeObjectURL(url);cb(out);
+  };
+  im.onerror=function(){URL.revokeObjectURL(url);toast('That file could not be read as an image.',true)};
+  im.src=url;
+}
+$('#chatPhoto').addEventListener('change',function(e){
+  var file=e.target.files[0];e.target.value='';if(!file||!photoTarget)return;
+  chatImage(file,function(d){draft.chatPhoto=d;openModal('<h3>Send to '+esc(friend(photoTarget).name)+'?</h3><img class="full" alt="Preview" src="'+d+'"><div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn ghost" data-act="close-modal">Cancel</button><button class="btn" data-act="send-photo">Send</button></div>')});
+});
+
 /* ---------- clicks ---------- */
 document.addEventListener('click',function(e){
   var t=e.target.closest('[data-act]');if(!t)return;
@@ -1403,7 +1429,20 @@ document.addEventListener('click',function(e){
    case 'demo':try{sessionStorage.setItem('bonfire-demo','1')}catch(err){}location.reload();break;
    case 'signout':termsPending=false;BF.signOut();break;
    case 'terms-ok':{var tb=t;tb.disabled=true;BF.acceptTerms().then(function(){termsPending=false;closeModal()}).catch(function(){tb.disabled=false;toast('Could not save. Check your connection.',true)});break}
-   case 'chat-menu':{var cf=friend(chatWith);openModal('<h3>'+esc(cf.name)+'</h3><div class="stack"><button class="btn ghost" data-act="report-person" data-id="'+esc(chatWith)+'">Report</button><button class="btn ghost" data-act="block-person" data-id="'+esc(chatWith)+'">Block</button><button class="btn ghost" data-act="close-modal">Cancel</button></div>');break}
+   case 'chat-menu':{var cf=friend(chatWith);openModal('<h3>'+esc(cf.name)+'</h3><div class="stack"><button class="btn ghost" data-act="ask-clear" data-id="'+esc(chatWith)+'">Delete chat</button>'+(LIVE?'<button class="btn ghost" data-act="report-person" data-id="'+esc(chatWith)+'">Report</button><button class="btn ghost" data-act="block-person" data-id="'+esc(chatWith)+'">Block</button>':'')+'<button class="btn ghost" data-act="close-modal">Cancel</button></div>');break}
+   case 'ask-clear':openModal('<h3>Delete chat with '+esc(friend(id).name)+'?</h3><div class="stack"><p class="muted">The messages are removed for you only. '+esc(friend(id).name)+' keeps their copy, and you stay connected.</p><div class="row"><button class="btn" data-act="do-clear" data-id="'+esc(id)+'">Delete chat</button><button class="btn ghost" data-act="close-modal">Cancel</button></div></div>');break;
+   case 'do-clear':{
+     var cf2=friend(id),done3=function(){closeModal();toast('Chat deleted.',true);go('talk')};
+     if(!LIVE){S.chats[id]=[];S.unread[id]=0;cf2.hidden=true;save();done3();break}
+     t.disabled=true;var ms=S.chats[id]||[],upTo=Math.max(Date.now(),ms.length?ms[ms.length-1].at:0);
+     BF.clearChat(cf2.chatId,upTo).then(done3).catch(function(){t.disabled=false;toast('Could not delete the chat. Try again.',true)});break}
+   case 'attach':photoTarget=chatWith;$('#chatPhoto').click();break;
+   case 'send-photo':{
+     var src=draft.chatPhoto,to3=photoTarget;if(!src||!to3)break;
+     if(!LIVE){sendMsg(to3,{f:'me',t:'',photo:src,at:Date.now()});scheduleReply(to3);draft.chatPhoto='';closeModal();refreshThread();break}
+     t.disabled=true;t.textContent='Sending…';
+     BF.sendMessage(friend(to3).chatId,{kind:'photo',photo:src}).then(function(){draft.chatPhoto='';closeModal()}).catch(function(){t.disabled=false;t.textContent='Send';toast('Photo not sent. Try again.',true)});break}
+   case 'view-photo':openModal('<img class="full" alt="Shared photo" src="'+t.querySelector('img').src+'"><div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn ghost" data-act="close-modal">Close</button></div>');break;
    case 'block-person':{var bf=friend(id);openModal('<h3>Block '+esc(bf.name)+'?</h3><div class="stack"><p class="muted">They can no longer message you or send you invitations, and the chat disappears from your list. They are not told. You can unblock from Me.</p><div class="row"><button class="btn" data-act="do-block" data-id="'+esc(id)+'">Block</button><button class="btn ghost" data-act="close-modal">Cancel</button></div></div>');break}
    case 'do-block':{var bn=friend(id).name;BF.block(id,bn).then(function(){closeModal();go('talk');toast(bn+' is blocked.',true)}).catch(function(){toast('Could not block. Try again.',true)});break}
    case 'unblock':BF.unblock(id).then(function(){toast('Unblocked.',true)}).catch(function(){toast('Could not unblock. Try again.',true)});break;
@@ -1513,6 +1552,7 @@ function startLive(user,p){
     });
     syncLive();
   });
+  live.unsubs.cleared=BF.onCleared(function(m){live.cleared=m;syncLive()});
   live.unsubs.blocks=BF.onBlocks(function(m){live.blocked=m;if(chatWith&&m[chatWith])chatWith=null;syncLive();if(cur==='me'||cur==='settings'||cur==='talk')render()});
   if(!p.termsAt)setTimeout(askTerms,400);
   live.sparkSeen=null;live.contribSeen={};
@@ -1552,7 +1592,7 @@ function announce(c,prev,ms){
   var lastM=fresh[fresh.length-1];
   var pr=live.profiles[other];if(pr&&pr.name)nm=pr.name;
   toast(nm+(lastM.kind==='letter'?' sent you a letter.':' sent a message.'));
-  pushNote(nm,lastM.kind==='letter'?'Sent you a letter.':(isTape(lastM.text)?'Sent you a mixtape.':String(lastM.text||'').slice(0,120)),'chat-'+c.id);
+  pushNote(nm,lastM.kind==='letter'?'Sent you a letter.':(lastM.kind==='photo'?'Sent you a photo.':isTape(lastM.text)?'Sent you a mixtape.':String(lastM.text||'').slice(0,120)),'chat-'+c.id);
 }
 function syncLive(){
   if(!LIVE)return;
@@ -1563,11 +1603,14 @@ function syncLive(){
     var pr=live.profiles[other]||{};
     friends.push({id:other,name:pr.name||(c.names&&c.names[other])||'Friend',username:pr.username||'',photo:safeMedia(pr.photo),c:colorFor(other),chatId:c.id});
     var arr=[];
-    if(c.opening&&c.opening.text)arr.push({f:c.opening.from===me?'me':'them',t:c.opening.text,kind:'pigeon',at:c.at||0,op:1});
+    var cl=(live.cleared&&live.cleared[c.id])||0;
+    if(c.opening&&c.opening.text&&(c.at||0)>cl)arr.push({f:c.opening.from===me?'me':'them',t:c.opening.text,kind:'pigeon',at:c.at||0,op:1});
     (live.msgs[c.id]||[]).filter(function(m){return safeId(m.id)}).forEach(function(m){
-      arr.push({id:m.id,f:m.from===me?'me':'them',t:m.text,kind:m.kind,at:m.at});
+      if(m.at<=cl)return;
+      arr.push({id:m.id,f:m.from===me?'me':'them',t:m.text,kind:m.kind,at:m.at,photo:/^data:image\//.test(safeMedia(m.photo))?m.photo:''});
       if(m.kind==='letter')letters.push({id:m.id,dir:m.from===me?'out':'in',who:other,text:m.text,at:m.at});
     });
+    friends[friends.length-1].hidden=!!cl&&!arr.length;
     chats[other]=arr;lastAt[other]=arr.length?arr[arr.length-1].at:(c.at||0);
     S.read=S.read||{};
     if(chatWith===other&&cur==='talk'&&!document.hidden)S.read[c.id]=Date.now();
