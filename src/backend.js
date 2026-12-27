@@ -161,10 +161,14 @@ if(BF.enabled){
   BF.onChats=cb=>onSnapshot(query(collection(db,'chats'),where('members','array-contains',me.uid)),s=>cb(rows(s)),()=>{});
   BF.onMessages=(cid,cb)=>onSnapshot(query(collection(db,'chats',cid,'messages'),orderBy('at'),limitToLast(100)),s=>cb(rows(s)),()=>{});
   BF.sendMessage=async(cid,m)=>{
-    const at=Date.now(),text=String(m.text||'').slice(0,2000),kind=m.kind==='letter'?'letter':'text';
-    await addDoc(collection(db,'chats',cid,'messages'),{from:me.uid,text,kind,at});
-    await updateDoc(doc(db,'chats',cid),{last:{text:text.slice(0,80),at,from:me.uid}});
+    const at=Date.now(),text=String(m.text||'').slice(0,2000),kind=m.kind==='letter'?'letter':m.kind==='photo'?'photo':'text';
+    await addDoc(collection(db,'chats',cid,'messages'),{from:me.uid,text,kind,at,...(kind==='photo'?{photo:m.photo}:{})});
+    await updateDoc(doc(db,'chats',cid),{last:{text:kind==='photo'?'Sent a photo':text.slice(0,80),at,from:me.uid}});
   };
+
+  // "Delete chat" hides older messages for this person only.
+  BF.onCleared=cb=>onSnapshot(collection(db,'users',me.uid,'cleared'),s=>{const m={};s.forEach(d=>{m[d.id]=d.data().at});cb(m)},()=>{});
+  BF.clearChat=(cid,at)=>setDoc(doc(db,'users',me.uid,'cleared',cid),{at});
 
   /* ---------- Sparks ---------- */
   BF.createSpark=async c=>(await addDoc(collection(db,'sparks'),{owner:me.uid,ownerName:profile.name,title:String(c.title).slice(0,60),text:String(c.text||'').slice(0,300),photo:c.photo||'',members:c.members,at:Date.now(),closed:false})).id;
@@ -222,7 +226,7 @@ if(BF.enabled){
     const sent=await getDocs(collection(db,'users',uid,'sent'));
     for(const d of sent.docs){await deleteDoc(doc(db,'inbox',d.id,'requests',uid));await deleteDoc(d.ref)}
     for(const f of friends)await deleteDoc(doc(db,'visibleTo',f,'by',uid));
-    for(const path of [['inbox',uid,'requests'],['visibleTo',uid,'by'],['blocks',uid,'list']]){
+    for(const path of [['inbox',uid,'requests'],['visibleTo',uid,'by'],['blocks',uid,'list'],['users',uid,'cleared']]){
       const s=await getDocs(collection(db,...path));
       for(const d of s.docs)await deleteDoc(d.ref);
     }
