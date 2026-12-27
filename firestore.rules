@@ -10,6 +10,7 @@ service cloud.firestore {
     match /users/{uid} {
       allow read, write: if isMe(uid);
       match /sent/{to} { allow read, write: if isMe(uid); }
+      match /cleared/{chatId} { allow read, write: if isMe(uid); }
     }
 
     // Name, username and photo that connected people see.
@@ -90,7 +91,12 @@ service cloud.firestore {
           && request.resource.data.from == request.auth.uid
           && request.resource.data.text is string
           && request.resource.data.text.size() <= 2000
-          && request.resource.data.kind in ['text', 'letter'];
+          && (request.resource.data.kind in ['text', 'letter']
+            ? !('photo' in request.resource.data)
+            : request.resource.data.kind == 'photo'
+              && request.resource.data.photo is string
+              && request.resource.data.photo.size() <= 500000
+              && request.resource.data.photo.matches('data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+'));
       }
     }
 
