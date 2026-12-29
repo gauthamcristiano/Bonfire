@@ -421,7 +421,7 @@ function freshLive(uid){
 function loadLive(uid){var r=null;try{r=JSON.parse(localStorage.getItem('bonfire-live-'+uid))}catch(e){}
   if(!r||!r.spaces)r=freshLive(uid);r.friends=[];r.chats={};r.unread={};r.letters=[];return r}
 /* Values written by other people are checked before they reach the page. */
-function safeMedia(v){return typeof v==='string'&&/^data:(image|audio|video)\/[\w.+-]+(;[\w.+-]+=[\w.+,"-]+)*;base64,[A-Za-z0-9+\/=]*$/.test(v)&&v.indexOf('"')<0?v:''}
+function safeMedia(v){return typeof v==='string'&&/^data:(image|audio|video)\/[\w.+-]+(;[ ]?[\w.+-]+=[\w.+,"-]+)*;base64,[A-Za-z0-9+\/=]*$/.test(v)&&v.indexOf('"')<0?v:''}
 function safeId(v){return /^[A-Za-z0-9_-]+$/.test(v)}
 function friend(id){return S.friends.filter(function(f){return f.id===id})[0]||{id:id,name:'Someone',c:COLORS[0]}}
 function av(f,sz){return '<span class="av" style="background:'+(f.photo?'url('+f.photo+') center/cover':f.c)+(sz?';width:'+sz+'px;height:'+sz+'px;font-size:'+(sz*.4)+'px':'')+'">'+(f.photo?'':esc((f.name||'?')[0].toUpperCase()))+'</span>'}
