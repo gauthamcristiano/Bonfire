@@ -1,136 +1,320 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    /* ---------- helpers ---------- */
     function signedIn() { return request.auth != null; }
     function isMe(uid) { return signedIn() && request.auth.uid == uid; }
-    function blockedBy(uid) { return exists(/databases/$(database)/documents/blocks/$(uid)/list/$(request.auth.uid)); }
+    function me() { return request.auth.uid; }
+    function doc_(c, id) { return /databases/$(database)/documents/$(c)/$(id); }
+    function blockedBy(uid) { return exists(/databases/$(database)/documents/blocks/$(uid)/list/$(me())); }
+    function iBlocked(uid) { return exists(/databases/$(database)/documents/blocks/$(me())/list/$(uid)); }
+    // Two people are connected when their chat exists. Chat ids are the two uids, sorted.
+    function chatWith(uid) { return doc_('chats', me() < uid ? me() + '_' + uid : uid + '_' + me()); }
+    // Check the members too: chats written under older rules did not tie the id to them.
+    function connected(uid) { return exists(chatWith(uid)) && get(chatWith(uid)).data.members.hasAll([me(), uid]); }
+    function account(uid) { return get(doc_('users', uid)).data; }
+    function accountAfter(uid) { return getAfter(doc_('users', uid)).data; }
+    function profileAfter(uid) { return getAfter(doc_('profiles', uid)).data; }
+    function myName() { return get(doc_('profiles', me())).data.name; }
+    // Client clocks may be a little wrong, never more than a day.
+    function recent(t) { return t is int && t > request.time.toMillis() - 86400000 && t < request.time.toMillis() + 86400000; }
+    function str(v, max) { return v is string && v.size() <= max; }
     // Inline pictures, voice notes and videos must be real data URLs, never markup.
-    function safeMedia(v) { return v is string && (v == '' || v.matches('data:(image|audio|video)/[a-zA-Z0-9.+-]+(;[a-zA-Z0-9.+-]+=[a-zA-Z0-9.+,"-]+)*;base64,[A-Za-z0-9+/=]*')); }
+    function safeMedia(v) { return v is string && (v == '' || v.matches('data:(image|audio|video)/[a-zA-Z0-9.+-]+(;[ ]?[a-zA-Z0-9.+-]+=[a-zA-Z0-9.+,"-]+)*;base64,[A-Za-z0-9+/=]*')); }
+    function mediaKey(k) { return str(k, 300) && !k.matches('.*[.][.].*'); }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
 
+    /* ---------- private account record: only its owner ---------- */
     match /users/{uid} {
-      allow read, write: if isMe(uid);
+      function visOk() { return request.resource.data.vis in ['everyone', 'selected', 'nobody']; }
+      function fieldsOk() {
+        return str(request.resource.data.name, 40) && str(request.resource.data.nameLower, 80)
+          && request.resource.data.allowed is list && request.resource.data.allowed.size() <= 500;
+      }
+      allow read: if isMe(uid);
+      allow create: if isMe(uid)
+        && request.resource.data.keys().hasOnly(['name', 'nameLower', 'bondId', 'vis', 'allowed'])
+        && fieldsOk() && request.resource.data.vis == 'nobody'
+        && getAfter(doc_('bondIds', request.resource.data.bondId)).data.uid == uid;
+      allow update: if isMe(uid)
+        && changed().hasOnly(['name', 'nameLower', 'vis', 'allowed', 'termsAt'])
+        && fieldsOk() && visOk()
+        // Leaving "everyone" must remove the public directory entry in the same write.
+        && (!changed().hasAny(['vis']) || request.resource.data.vis == 'everyone' || !existsAfter(doc_('directory', uid)));
+      allow delete: if isMe(uid) && !existsAfter(doc_('directory', uid));
+
       match /sent/{to} { allow read, write: if isMe(uid); }
       match /cleared/{chatId} { allow read, write: if isMe(uid); }
     }
 
-    // Name, username and photo that connected people see.
+    /* ---------- name, username and photo ---------- */
     match /profiles/{uid} {
+      function mayView() {
+        return !blockedBy(uid) && (
+          connected(uid)
+          || exists(/databases/$(database)/documents/inbox/$(me())/requests/$(uid))
+          || account(uid).vis == 'everyone'
+          || (account(uid).vis == 'selected' && me() in account(uid).allowed));
+      }
+      function fieldsOk() {
+        return str(request.resource.data.name, 40)
+          && safeMedia(request.resource.data.get('photo', '')) && request.resource.data.get('photo', '').size() <= 900000;
+      }
+      // One username per person: the new one must be claimed by me, the old one released.
+      function usernameOk() {
+        return request.resource.data.get('username', '') == resource.data.get('username', '')
+          || (getAfter(doc_('usernames', request.resource.data.username)).data.uid == uid
+              && (resource.data.get('username', '') == ''
+                  || !existsAfter(doc_('usernames', resource.data.username))
+                  || getAfter(doc_('usernames', resource.data.username)).data.uid != uid)
+              // The public entry may not keep showing the old name.
+              && (!existsAfter(doc_('directory', uid))
+                  || getAfter(doc_('directory', uid)).data.get('username', '') == request.resource.data.username));
+      }
+      allow get: if signedIn() && (isMe(uid) || mayView());
+      allow create: if isMe(uid)
+        && request.resource.data.keys().hasOnly(['name', 'username', 'photo', 'bondId'])
+        && fieldsOk() && request.resource.data.username == ''
+        && request.resource.data.bondId == accountAfter(uid).bondId;
+      allow update: if isMe(uid)
+        && changed().hasOnly(['name', 'username', 'photo'])
+        && fieldsOk() && usernameOk();
+      // Release the username in the same write, so nobody can pile up several.
+      allow delete: if isMe(uid)
+        && (resource.data.get('username', '') == ''
+            || !existsAfter(doc_('usernames', resource.data.username))
+            || getAfter(doc_('usernames', resource.data.username)).data.uid != uid);
+    }
+
+    /* ---------- username -> account. Hidden unless the owner is visible to everyone ---------- */
+    match /usernames/{name} {
+      function entryOk() {
+        return request.resource.data.keys().hasOnly(['uid', 'open'])
+          && request.resource.data.uid == me()
+          && request.resource.data.open == (accountAfter(me()).vis == 'everyone');
+      }
+      // A free name can be checked. A private owner's name cannot be resolved.
+      allow get: if signedIn() && (resource == null || resource.data.uid == me()
+        || (account(resource.data.uid).vis == 'everyone' && !blockedBy(resource.data.uid)));
+      allow create: if signedIn() && entryOk()
+        && name.matches('[a-z0-9._]{3,20}')
+        && !(name in ['admin', 'bonfire', 'support', 'help', 'official', 'moderator', 'root', 'system'])
+        && profileAfter(me()).username == name;
+      allow update: if signedIn() && resource.data.uid == me() && entryOk();
+      allow delete: if signedIn() && resource.data.uid == me()
+        && (!existsAfter(doc_('profiles', me())) || profileAfter(me()).get('username', '') != name);
+    }
+
+    /* ---------- Bonfire ID: whoever you hand it to (QR or link) may invite you ---------- */
+    match /bondIds/{id} {
+      function entryOk() {
+        return request.resource.data.keys().hasOnly(['uid', 'name'])
+          && request.resource.data.uid == me()
+          && str(request.resource.data.name, 40)
+          && request.resource.data.name == accountAfter(me()).name;
+      }
       allow get: if signedIn();
+      allow create: if signedIn() && entryOk()
+        && id.matches('BNF-[A-Z0-9]{4}-[A-Z0-9]{4}')
+        && accountAfter(me()).bondId == id;
+      allow update: if signedIn() && resource.data.uid == me() && entryOk();
+      allow delete: if signedIn() && resource.data.uid == me();
+    }
+
+    /* ---------- public directory: only people visible to everyone ---------- */
+    match /directory/{uid} {
+      allow get: if signedIn();
+      allow list: if signedIn() && request.query.limit <= 20;
       allow create, update: if isMe(uid)
-        && request.resource.data.name is string
-        && request.resource.data.name.size() <= 40
-        && safeMedia(request.resource.data.photo);
+        && accountAfter(uid).vis == 'everyone'
+        && request.resource.data.keys().hasOnly(['name', 'nameLower', 'bondId', 'username', 'userLower'])
+        && request.resource.data.name == profileAfter(uid).name
+        && request.resource.data.bondId == profileAfter(uid).bondId
+        && request.resource.data.get('username', '') == profileAfter(uid).get('username', '')
+        && request.resource.data.get('userLower', '') == request.resource.data.get('username', '')
+        && str(request.resource.data.nameLower, 80)
+        && request.resource.data.nameLower == request.resource.data.name.lower();
       allow delete: if isMe(uid);
     }
 
-    match /usernames/{name} {
-      allow get: if signedIn();
-      allow create: if signedIn() && request.resource.data.uid == request.auth.uid
-        && name.matches('[a-z0-9._]{3,20}');
-      allow update: if isMe(resource.data.uid) && request.resource.data.uid == request.auth.uid;
-      allow delete: if isMe(resource.data.uid);
-    }
-
-    match /bondIds/{id} {
-      allow get: if signedIn();
-      allow create: if signedIn()
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.keys().hasOnly(['uid', 'name'])
-        && request.resource.data.name is string
-        && request.resource.data.name.size() <= 40;
-      allow update: if isMe(resource.data.uid)
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.keys().hasOnly(['uid', 'name'])
-        && request.resource.data.name is string
-        && request.resource.data.name.size() <= 40;
-      allow delete: if isMe(resource.data.uid);
-    }
-
-    match /directory/{uid} {
-      allow read: if signedIn();
-      allow write: if isMe(uid);
-    }
-
+    /* ---------- "Selected people": what each chosen friend may see ---------- */
     match /visibleTo/{target}/by/{by} {
       allow read: if isMe(target);
       allow delete: if isMe(target) || isMe(by);
-      allow create, update: if isMe(by) && !blockedBy(target);
+      allow create, update: if isMe(by)
+        && !blockedBy(target) && !iBlocked(target) && connected(target)
+        && accountAfter(by).vis == 'selected' && target in accountAfter(by).allowed
+        && request.resource.data.keys().hasOnly(['name', 'bondId', 'username'])
+        && request.resource.data.name == profileAfter(by).name
+        && request.resource.data.bondId == profileAfter(by).bondId
+        && request.resource.data.username == profileAfter(by).get('username', '');
     }
 
+    /* ---------- invitations (Pigeons) ---------- */
     match /inbox/{target}/requests/{from} {
+      // You may write to someone who is visible to you, or whose Bonfire ID you hold.
+      function reachable() {
+        return account(target).vis == 'everyone'
+          || (account(target).vis == 'selected' && from in account(target).allowed)
+          || ('toBondId' in request.resource.data
+              && get(doc_('bondIds', request.resource.data.toBondId)).data.uid == target);
+      }
       allow read: if isMe(target);
       allow delete: if isMe(target) || isMe(from);
       allow create, update: if isMe(from)
         && from != target
-        && !blockedBy(target)
-        && request.resource.data.note is string
-        && request.resource.data.note.size() <= 240;
+        && !blockedBy(target) && !iBlocked(target)
+        && request.resource.data.keys().hasOnly(['fromName', 'fromBondId', 'note', 'at', 'toBondId'])
+        && request.resource.data.fromName == myName()
+        && request.resource.data.fromBondId == get(doc_('profiles', from)).data.bondId
+        && str(request.resource.data.note, 240)
+        && recent(request.resource.data.at)
+        && reachable();
     }
 
+    /* ---------- chats ---------- */
     match /chats/{chatId} {
-      function other(members) { return members[0] == request.auth.uid ? members[1] : members[0]; }
-      allow get: if signedIn() && (resource == null || request.auth.uid in resource.data.members);
-      allow list: if signedIn() && request.auth.uid in resource.data.members;
-      allow create: if signedIn()
-        && request.auth.uid in request.resource.data.members
-        && request.resource.data.members.size() == 2
-        && exists(/databases/$(database)/documents/inbox/$(request.auth.uid)/requests/$(other(request.resource.data.members)));
-      // You may change only your own name in the chat.
-      allow update: if signedIn()
-        && request.auth.uid in resource.data.members
-        && request.resource.data.members == resource.data.members
-        && request.resource.data.names.diff(resource.data.names).affectedKeys().hasOnly([request.auth.uid]);
+      function other(members) { return members[0] == me() ? members[1] : members[0]; }
+      function invite(from) { return get(/databases/$(database)/documents/inbox/$(me())/requests/$(from)).data; }
+
+      allow get: if signedIn() && (resource == null ? me() in chatId.split('_') : me() in resource.data.members);
+      allow list: if signedIn() && me() in resource.data.members;
+
+      // A chat is born only by accepting a real, unexpired invitation.
+      function createOk(d, o) {
+        return d.keys().hasOnly(['members', 'names', 'at', 'last', 'opening'])
+          && d.members.size() == 2 && me() in d.members && d.members[0] < d.members[1]
+          && chatId == d.members[0] + '_' + d.members[1]
+          && d.names.keys().hasOnly(d.members) && d.names[me()] == myName() && d.names[o] == invite(o).fromName
+          && d.last == null && recent(d.at)
+          && d.opening.keys().hasOnly(['from', 'text']) && d.opening.from == o && d.opening.text == invite(o).note
+          && invite(o).at > request.time.toMillis() - 2592000000
+          && !blockedBy(o) && !iBlocked(o)
+          && !existsAfter(/databases/$(database)/documents/inbox/$(me())/requests/$(o));
+      }
+      allow create: if signedIn() && me() in request.resource.data.members
+        && createOk(request.resource.data, other(request.resource.data.members));
+
+      // Members never change. You may edit your own name and the preview of your own message.
+      function namesOk() {
+        return request.resource.data.names.diff(resource.data.names).affectedKeys().hasOnly([me()])
+          && (request.resource.data.names[me()] == resource.data.names[me()]
+              || request.resource.data.names[me()] == 'Deleted user'
+              || request.resource.data.names[me()] == myName());
+      }
+      function lastOk() {
+        return !changed().hasAny(['last'])
+          || (request.resource.data.last == null && resource.data.last.from == me())
+          || (request.resource.data.last.keys().hasOnly(['text', 'at', 'from'])
+              && request.resource.data.last.from == me()
+              && str(request.resource.data.last.text, 80)
+              && recent(request.resource.data.last.at)
+              && !blockedBy(other(resource.data.members)));
+      }
+      allow update: if signedIn() && me() in resource.data.members
+        && changed().hasOnly(['names', 'last', 'opening'])
+        && namesOk() && lastOk()
+        // You can erase your own words, never the other person's.
+        && (!changed().hasAny(['opening']) || (request.resource.data.opening == null && resource.data.opening.from == me()));
 
       match /messages/{mid} {
         function chat() { return get(/databases/$(database)/documents/chats/$(chatId)).data; }
-        allow read: if signedIn() && request.auth.uid in chat().members;
-        allow delete: if signedIn() && resource.data.from == request.auth.uid;
+        allow read: if signedIn() && me() in chat().members;
+        allow delete: if signedIn() && resource.data.from == me();
         allow create: if signedIn()
-          && request.auth.uid in chat().members
-          && !blockedBy(other(chat().members))
-          && request.resource.data.from == request.auth.uid
-          && request.resource.data.text is string
-          && request.resource.data.text.size() <= 2000
+          && me() in chat().members
+          && !blockedBy(other(chat().members)) && !iBlocked(other(chat().members))
+          && request.resource.data.keys().hasOnly(['from', 'text', 'kind', 'at', 'photo'])
+          && request.resource.data.from == me()
+          && str(request.resource.data.text, 2000)
+          && recent(request.resource.data.at)
           && (request.resource.data.kind in ['text', 'letter']
             ? !('photo' in request.resource.data)
             : request.resource.data.kind == 'photo'
-              && request.resource.data.photo is string
-              && request.resource.data.photo.size() <= 500000
+              && str(request.resource.data.photo, 500000)
               && request.resource.data.photo.matches('data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+'));
       }
     }
 
+    /* ---------- Sparks ---------- */
     match /sparks/{sparkId} {
-      allow read: if signedIn() && request.auth.uid in resource.data.members;
+      // Starts with the owner alone; friends are added one by one so each can be checked.
+      function addsFriend() {
+        return resource.data.owner == me() && resource.data.closed == false
+          && changed().hasOnly(['members'])
+          && request.resource.data.members.size() == resource.data.members.size() + 1
+          && request.resource.data.members.size() <= 30
+          && request.resource.data.members.hasAll(resource.data.members)
+          && connected(request.resource.data.members.removeAll(resource.data.members)[0])
+          && !blockedBy(request.resource.data.members.removeAll(resource.data.members)[0]);
+      }
+      function leaves() {
+        return resource.data.owner != me() && me() in resource.data.members
+          && changed().hasOnly(['members'])
+          && request.resource.data.members == resource.data.members.removeAll([me()]);
+      }
+      function ownerEdits() {
+        return resource.data.owner == me()
+          && changed().hasOnly(['closed', 'closedAt', 'pkey'])
+          && request.resource.data.closed is bool
+          && request.resource.data.get('closedAt', 0) is int
+          && mediaKey(request.resource.data.get('pkey', ''));
+      }
+      function ownerRemoves() {
+        return resource.data.owner == me()
+          && changed().hasOnly(['members'])
+          && request.resource.data.members.size() == resource.data.members.size() - 1
+          && resource.data.members.hasAll(request.resource.data.members)
+          && me() in request.resource.data.members;
+      }
+      allow read: if signedIn() && me() in resource.data.members;
       allow create: if signedIn()
-        && request.resource.data.owner == request.auth.uid
-        && request.auth.uid in request.resource.data.members
-        && request.resource.data.members.size() <= 30
+        && request.resource.data.keys().hasOnly(['owner', 'ownerName', 'title', 'text', 'photo', 'members', 'at', 'closed'])
+        && request.resource.data.owner == me()
+        && request.resource.data.ownerName == myName()
+        && request.resource.data.members == [me()]
+        && str(request.resource.data.title, 60) && str(request.resource.data.text, 300)
+        && recent(request.resource.data.at) && request.resource.data.closed == false
         && safeMedia(request.resource.data.photo);
-      allow update: if isMe(resource.data.owner)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['closed', 'closedAt', 'pkey']);
-      allow delete: if isMe(resource.data.owner);
+      allow update: if signedIn() && (ownerEdits() || addsFriend() || ownerRemoves() || leaves());
+      allow delete: if signedIn() && resource.data.owner == me();
 
       match /contribs/{cid} {
         function spark() { return get(/databases/$(database)/documents/sparks/$(sparkId)).data; }
-        allow read: if signedIn() && request.auth.uid in spark().members;
+        allow read: if signedIn() && me() in spark().members;
         allow create: if signedIn()
-          && request.auth.uid in spark().members
+          && me() in spark().members
           && spark().closed == false
-          && request.resource.data.by == request.auth.uid
+          && !blockedBy(spark().owner)
+          && request.resource.data.keys().hasOnly(['by', 'byName', 'type', 'text', 'media', 'mkey', 'at'])
+          && request.resource.data.by == me()
+          && request.resource.data.byName == myName()
+          && request.resource.data.type in ['note', 'photo', 'voice', 'video', 'memory']
+          && str(request.resource.data.text, 400)
+          && recent(request.resource.data.at)
+          && mediaKey(request.resource.data.get('mkey', ''))
           && safeMedia(request.resource.data.media);
-        allow delete: if signedIn() && (resource.data.by == request.auth.uid || spark().owner == request.auth.uid);
+        allow delete: if signedIn() && (resource.data.by == me() || spark().owner == me());
       }
     }
 
     match /blocks/{uid}/list/{other} { allow read, write: if isMe(uid); }
 
-    // You read reports and feedback in the Firebase console.
+    /* ---------- reports and feedback: write only, you read them in the console ---------- */
     match /reports/{id} {
-      allow create: if signedIn() && request.resource.data.by == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['by', 'target', 'reason', 'detail', 'context', 'at'])
+        && request.resource.data.by == me()
+        && str(request.resource.data.target, 128) && str(request.resource.data.reason, 60)
+        && str(request.resource.data.detail, 500)
+        && request.resource.data.context is map && request.resource.data.context.size() <= 10;
     }
     match /feedback/{uid} {
-      allow create, update, delete: if isMe(uid);
+      allow create, update: if isMe(uid)
+        && request.resource.data.keys().hasOnly(['name', 'rating', 'liked', 'confusing', 'wish', 'creative', 'uid', 'at'])
+        && request.resource.data.uid == uid;
+      allow delete: if isMe(uid);
     }
   }
 }
