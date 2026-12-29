@@ -1,6 +1,6 @@
 import {initializeApp} from 'firebase/app';
 import {getAuth,GoogleAuthProvider,signInWithPopup,signInWithRedirect,onAuthStateChanged,signOut,reauthenticateWithPopup,deleteUser} from 'firebase/auth';
-import {getFirestore,doc,getDoc,setDoc,deleteDoc,updateDoc,addDoc,collection,query,where,orderBy,limit,limitToLast,onSnapshot,getDocs,runTransaction,writeBatch} from 'firebase/firestore';
+import {getFirestore,doc,getDoc,setDoc,deleteDoc,updateDoc,addDoc,collection,query,where,orderBy,limit,limitToLast,onSnapshot,getDocs,runTransaction,writeBatch,arrayUnion,arrayRemove} from 'firebase/firestore';
 
 const cfg=window.BONFIRE_FIREBASE;
 const BF={enabled:!!(cfg&&cfg.apiKey)};
@@ -11,7 +11,9 @@ if(BF.enabled){
   const app=initializeApp(cfg),auth=getAuth(app),db=getFirestore(app);
   let me=null,profile=null;
   const chatId=(a,b)=>[a,b].sort().join('_');
-  const genId=()=>{const c='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';const s=n=>Array.from({length:n},()=>c[Math.floor(Math.random()*c.length)]).join('');return 'BNF-'+s(4)+'-'+s(4)};
+  const genId=()=>{const c='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';const s=n=>Array.from(crypto.getRandomValues(new Uint8Array(n)),x=>c[x%c.length]).join('');return 'BNF-'+s(4)+'-'+s(4)};
+  // Invitations stop working after 30 days (the database rules enforce the same limit).
+  const INVITE_TTL=30*86400000;
   const rows=s=>s.docs.map(d=>({id:d.id,...d.data()}));
 
   /* ---------- sign in and profile ---------- */
@@ -33,6 +35,8 @@ if(BF.enabled){
       const p=await getDoc(pref);
       if(p.exists()){profile.username=p.data().username||'';profile.photo=p.data().photo||''}
       else{await setDoc(pref,{name:profile.name,username:'',photo:'',bondId:profile.bondId});profile.username='';profile.photo=''}
+      // Tidy up after older versions: a hidden person must not stay in the directory.
+      if(profile.vis!=='everyone')deleteDoc(doc(db,'directory',me.uid)).catch(()=>{});
       return profile;
     }
     const name=(me.displayName||'Friend').slice(0,40);
@@ -99,22 +103,24 @@ if(BF.enabled){
     const dref=doc(db,'directory',me.uid);
     if(vis==='everyone')b.set(dref,{name:profile.name,nameLower:profile.nameLower,bondId:profile.bondId,username:u,userLower:u});else b.delete(dref);
     if(u)b.update(doc(db,'usernames',u),{uid:me.uid,open:vis==='everyone'});
-    friendUids.forEach(f=>{
-      const r=doc(db,'visibleTo',f,'by',me.uid);
-      if(vis==='selected'&&allowedUids.indexOf(f)>-1)b.set(r,{name:profile.name,bondId:profile.bondId,username:u});else b.delete(r);
-    });
     await b.commit();
     profile.vis=vis;profile.allowed=allowedUids;
+    // One write per friend: the rules check each friendship, and one refusal must not undo the rest.
+    await Promise.all(friendUids.map(f=>{
+      const r=doc(db,'visibleTo',f,'by',me.uid);
+      const w=vis==='selected'&&allowedUids.indexOf(f)>-1?setDoc(r,{name:profile.name,bondId:profile.bondId,username:u}):deleteDoc(r);
+      return w.catch(()=>{});
+    }));
   };
 
   /* ---------- finding people ---------- */
   BF.lookup=async value=>{
     const q=String(value||'').trim();
-    if(/^BNF-/i.test(q)){const s=await getDoc(doc(db,'bondIds',q.toUpperCase()));return s.exists()?s.data():null}
+    if(/^BNF-/i.test(q)){const code=q.toUpperCase(),s=await getDoc(doc(db,'bondIds',code));return s.exists()?{...s.data(),code}:null}
     const u=q.replace(/^@/,'').toLowerCase();
     let s;try{s=await getDoc(doc(db,'usernames',u))}catch(e){return null}
     if(!s.exists()||!s.data().open)return null;
-    const p=await getDoc(doc(db,'profiles',s.data().uid));
+    let p;try{p=await getDoc(doc(db,'profiles',s.data().uid))}catch(e){return null}
     return {uid:s.data().uid,name:p.exists()?p.data().name:u};
   };
 
@@ -141,16 +147,18 @@ if(BF.enabled){
     if(ex.exists())throw {code:'already'};
     // Remember who we wrote to, so account deletion can withdraw the invitation.
     await setDoc(doc(db,'users',me.uid,'sent',t.uid),{at:Date.now()});
-    await setDoc(doc(db,'inbox',t.uid,'requests',me.uid),{fromName:profile.name,fromBondId:profile.bondId,note:String(note||'').slice(0,240),at:Date.now()});
+    await setDoc(doc(db,'inbox',t.uid,'requests',me.uid),{fromName:profile.name,fromBondId:profile.bondId,note:String(note||'').slice(0,240),at:Date.now(),...(t.code?{toBondId:t.code}:{})});
     return t;
   };
 
   BF.onProfile=(uid,cb)=>onSnapshot(doc(db,'profiles',uid),s=>cb(s.exists()?s.data():null),()=>{});
-  BF.onInbox=cb=>onSnapshot(collection(db,'inbox',me.uid,'requests'),s=>cb(s.docs.map(d=>({uid:d.id,...d.data()}))),()=>{});
+  BF.onInbox=cb=>onSnapshot(collection(db,'inbox',me.uid,'requests'),s=>cb(s.docs.map(d=>({uid:d.id,...d.data()})).filter(r=>r.at>Date.now()-INVITE_TTL)),()=>{});
   BF.acceptRequest=async from=>{
     const rref=doc(db,'inbox',me.uid,'requests',from),r=await getDoc(rref);
     if(!r.exists())throw new Error('gone');
     const d=r.data(),members=[me.uid,from].sort();
+    // Both sides invited each other: the chat is already there.
+    if((await getDoc(doc(db,'chats',chatId(me.uid,from)))).exists()){await deleteDoc(rref);return}
     const b=writeBatch(db);
     b.set(doc(db,'chats',chatId(me.uid,from)),{members,names:{[me.uid]:profile.name,[from]:d.fromName},at:Date.now(),last:null,opening:{from,text:d.note||''}});
     b.delete(rref);
@@ -171,7 +179,14 @@ if(BF.enabled){
   BF.clearChat=(cid,at)=>setDoc(doc(db,'users',me.uid,'cleared',cid),{at});
 
   /* ---------- Sparks ---------- */
-  BF.createSpark=async c=>(await addDoc(collection(db,'sparks'),{owner:me.uid,ownerName:profile.name,title:String(c.title).slice(0,60),text:String(c.text||'').slice(0,300),photo:c.photo||'',members:c.members,at:Date.now(),closed:false})).id;
+  BF.createSpark=async c=>{
+    const ref=await addDoc(collection(db,'sparks'),{owner:me.uid,ownerName:profile.name,title:String(c.title).slice(0,60),text:String(c.text||'').slice(0,300),photo:c.photo||'',members:[me.uid],at:Date.now(),closed:false});
+    for(const m of [...new Set(c.members)].filter(m=>m!==me.uid).slice(0,29)){
+      // Refused for anyone who is not a friend or has blocked you.
+      try{await updateDoc(ref,{members:arrayUnion(m)})}catch(e){if(e.code!=='permission-denied')throw e}
+    }
+    return ref.id;
+  };
   BF.onSparks=cb=>onSnapshot(query(collection(db,'sparks'),where('members','array-contains',me.uid)),s=>cb(rows(s)),()=>{});
   BF.onContribs=(id,cb)=>onSnapshot(query(collection(db,'sparks',id,'contribs'),orderBy('at')),s=>cb(rows(s)),()=>{});
   BF.addContrib=(id,c)=>addDoc(collection(db,'sparks',id,'contribs'),{by:me.uid,byName:profile.name,type:c.type,text:String(c.text||'').slice(0,400),media:c.media||'',...(c.mkey?{mkey:c.mkey}:{}),at:Date.now()});
@@ -187,6 +202,9 @@ if(BF.enabled){
     b.delete(doc(db,'inbox',me.uid,'requests',uid));
     b.delete(doc(db,'visibleTo',uid,'by',me.uid));
     await b.commit();
+    // Take them out of the Sparks I started.
+    const mine=await getDocs(query(collection(db,'sparks'),where('members','array-contains',me.uid)));
+    for(const s of mine.docs)if(s.data().owner===me.uid&&s.data().members.indexOf(uid)>-1)await updateDoc(s.ref,{members:arrayRemove(uid)});
   };
   BF.unblock=uid=>deleteDoc(doc(db,'blocks',me.uid,'list',uid));
   BF.report=r=>addDoc(collection(db,'reports'),{by:me.uid,target:String(r.target||''),reason:String(r.reason||'').slice(0,60),detail:String(r.detail||'').slice(0,500),context:r.context||{},at:Date.now()});
@@ -210,6 +228,7 @@ if(BF.enabled){
         await deleteDoc(c.ref);
       }
       if(mine){await dropMedia(s.data().pkey);await deleteDoc(s.ref)}
+      else await updateDoc(s.ref,{members:arrayRemove(uid)});
     }
 
     progress('Removing messages');
@@ -219,7 +238,9 @@ if(BF.enabled){
       c.data().members.forEach(m=>{if(m!==uid)friends.add(m)});
       const ms=await getDocs(query(collection(db,'chats',c.id,'messages'),where('from','==',uid)));
       for(const m of ms.docs)await deleteDoc(m.ref);
-      await updateDoc(c.ref,{last:null,opening:null,['names.'+uid]:'Deleted user'});
+      const d=c.data();
+      // Only my own words are erased from the chat summary.
+      await updateDoc(c.ref,{['names.'+uid]:'Deleted user',...(d.last&&d.last.from===uid?{last:null}:{}),...(d.opening&&d.opening.from===uid?{opening:null}:{})});
     }
 
     progress('Removing invitations and settings');
